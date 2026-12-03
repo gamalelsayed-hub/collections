@@ -64,6 +64,7 @@ MIGRATIONS = [
     ("customers", "perm_reason", "TEXT DEFAULT ''"),          # Day 1 of the collection period (receipts count from it)
     ("letters", "rep_name", "TEXT DEFAULT ''"),
     ("letters", "cancel_reason", "TEXT DEFAULT ''"),
+    ("letters", "exceptional", "INTEGER DEFAULT 0"),    # issued by hand from the customers screen, outside the cycle
     ("cycle_customers", "stop_letters", "INTEGER DEFAULT 0"),   # matched: decided not to continue the letters
     ("cycle_customers", "stop_reason", "TEXT DEFAULT ''"),
     ("cycle_customers", "match_reason", "TEXT DEFAULT ''"),     # why not matched / «لم يرد» / silent acceptance
@@ -446,10 +447,11 @@ class DB:
         self.con.commit()
 
     # ---------------- letters
-    def add_letter(self, serial, kind, code, cycle_id, date, amount, pdf, prev_serial, rep_name):
+    def add_letter(self, serial, kind, code, cycle_id, date, amount, pdf, prev_serial, rep_name, exceptional=0):
         self.con.execute("INSERT INTO letters(serial, kind, code, cycle_id, date, amount, pdf, prev_serial, user, created,"
-                         " rep_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                         (serial, kind, code, cycle_id, date, amount, pdf, prev_serial, self.user, now(), rep_name))
+                         " rep_name, exceptional) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (serial, kind, code, cycle_id, date, amount, pdf, prev_serial, self.user, now(), rep_name,
+                          exceptional))
 
     def letters(self, code=None, cycle_id=None):
         q, args = ("SELECT l.*, c.name, cc.matched AS matched, cc.match_reason AS match_reason FROM letters l "

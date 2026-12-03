@@ -95,7 +95,8 @@ class LettersPage(QWidget):
         t = self.table
         t.setRowCount(len(rows))
         for i, l in enumerate(rows):
-            vals = [l["serial"], stages.KIND_NAMES.get(l["kind"], l["kind"]), fmt_date(l["date"]), l["code"], l["name"],
+            vals = [l["serial"], stages.KIND_NAMES.get(l["kind"], l["kind"]) + (" — استثنائي" if l.get("exceptional") else ""),
+                    fmt_date(l["date"]), l["code"], l["name"],
                     l["rep_name"], money(l["amount"]), l["status"], l["prev_serial"], l["user"], l["cancel_reason"],
                     {1: "مطابق", 0: "غير مطابق"}.get(l.get("matched"), "لم يرجع"),
                     "" if l.get("matched") == 1 else (l.get("match_reason") or "")]

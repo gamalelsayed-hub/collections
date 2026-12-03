@@ -1,15 +1,18 @@
 """Customers, reps and activity-log screens."""
 import os
 
-from PySide6.QtCore import QSettings, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QInputDialog,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTabWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QDate, QSettings, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
+from .. import adhoc, mailer
 from .. import attachments as A
 from .. import reps as R
+from .. import stages as S
+from .mail_preview import MailPreviewDialog
 from .widgets import NAVY, Progress, ask, error, info, money, month_label, ro, styled_table, warn
 
 
@@ -207,6 +210,165 @@ class CustomerDialog(QDialog):
         self.accept()
 
 
+class AdhocDialog(QDialog):
+    """Data update forms / finance letters / legal letters for the selected customers, outside the cycle."""
+
+    def __init__(self, win, base_kind, codes):
+        super().__init__(win)
+        self.win, self.base = win, base_kind
+        self.setWindowTitle(f"{adhoc.KINDS[base_kind]} — إصدار استثنائي خارج الدورة")
+        self.resize(1150, 640)
+        lay = QVBoxLayout(self)
+        note = QLabel("الإصدار هنا خارج الدورة: لا يتغير شيء في مرحلة العميل ولا حالته ولا كشفه، ويُسجّل الخطاب في سجل "
+                      "الخطابات بعلامة «استثنائي» وله رقمه التسلسلي. الأسماء المعلّمة هي التي ستصدر لها الخطابات"
+                      + ("." if base_kind == "UPD" else "، ويمكنك تعديل المبلغ بالضغط عليه مرتين."))
+        note.setWordWrap(True)
+        note.setStyleSheet("padding:6px; background:#eef4fb; border-radius:6px;")
+        lay.addWidget(note)
+        top = QHBoxLayout()
+        self.date = QDateEdit(QDate.currentDate())
+        self.date.setCalendarPopup(True)
+        self.date.setDisplayFormat("dd/MM/yyyy")
+        top.addWidget(QLabel("تاريخ الإصدار:"))
+        top.addWidget(self.date)
+        top.addStretch()
+        self.count = QLabel()
+        self.count.setStyleSheet(f"color:{NAVY}; font-weight:700;")
+        top.addWidget(self.count)
+        lay.addLayout(top)
+        self.rows = adhoc.rows_for(win.db, codes, base_kind)
+        self.table = styled_table(["✔", "رقم العميل", "اسم العميل", "المندوب", "النموذج", "المبلغ", "ملاحظات"])
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table.setRowCount(len(self.rows))
+        for i, r in enumerate(self.rows):
+            chk = QTableWidgetItem()
+            chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            chk.setCheckState(Qt.Unchecked if r["problem"] else Qt.Checked)
+            self.table.setItem(i, 0, chk)
+            for c, v in ((1, r["code"]), (2, r["name"]), (3, r["rep_name"] or "—"), (4, S.KIND_NAMES.get(r["kind"], ""))):
+                self.table.setItem(i, c, ro(v))
+            amt = QTableWidgetItem(f"{r['amount']:.2f}" if base_kind != "UPD" else "—")
+            amt.setTextAlignment(Qt.AlignAbsolute | Qt.AlignRight | Qt.AlignVCenter)
+            if base_kind == "UPD":
+                amt.setFlags(amt.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, 5, amt)
+            it = ro(r["notes"])
+            if r["problem"]:
+                it.setForeground(QColor("#b42318"))
+            self.table.setItem(i, 6, it)
+        self.table.resizeColumnsToContents()
+        self.table.setColumnWidth(2, min(self.table.columnWidth(2), 320))
+        self.table.itemChanged.connect(self._count)
+        lay.addWidget(self.table, 1)
+        bar = QHBoxLayout()
+        for text, val in (("تحديد الكل", True), ("إلغاء التحديد", False)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _=None, v=val: self._check_all(v))
+            bar.addWidget(b)
+        bar.addStretch()
+        self.ok = QPushButton("🖨 إصدار")
+        self.ok.setMinimumHeight(34)
+        self.ok.clicked.connect(self.run)
+        cancel = QPushButton("إلغاء")
+        cancel.clicked.connect(self.reject)
+        bar.addWidget(self.ok)
+        bar.addWidget(cancel)
+        lay.addLayout(bar)
+        self._count()
+
+    def _check_all(self, value):
+        self.table.blockSignals(True)
+        for i in range(self.table.rowCount()):
+            self.table.item(i, 0).setCheckState(Qt.Checked if value else Qt.Unchecked)
+        self.table.blockSignals(False)
+        self._count()
+
+    def _count(self, *_):
+        n = sum(1 for i in range(self.table.rowCount()) if self.table.item(i, 0).checkState() == Qt.Checked)
+        self.count.setText(f"المحدد: {n} من {self.table.rowCount()}")
+        self.ok.setEnabled(n > 0)
+
+    def chosen(self):
+        out = []
+        for i, r in enumerate(self.rows):
+            if self.table.item(i, 0).checkState() != Qt.Checked:
+                continue
+            amount = 0.0
+            if self.base != "UPD":
+                try:
+                    amount = float(self.table.item(i, 5).text().replace(",", ""))
+                except ValueError:
+                    amount = 0.0
+            out.append({"code": r["code"], "name": r["name"], "kind": r["kind"], "amount": amount})
+        return out
+
+    def run(self):
+        if not self.win.can_edit():
+            return
+        items = self.chosen()
+        if self.base != "UPD":
+            zero = [x["name"] or x["code"] for x in items if x["amount"] <= 0]
+            if zero:
+                warn(self, "المبلغ لازم يكون أكبر من صفر. اكتب مبلغ هؤلاء أو ألغِ تحديدهم:\n" + "\n".join(zero[:15]))
+                return
+        if not ask(self, f"إصدار {len(items)} ({adhoc.KINDS[self.base]}) بتاريخ {self.date.date().toString('dd/MM/yyyy')}"
+                         " خارج الدورة؟"):
+            return
+        db = self.win.db
+        if self.base != "UPD" and not db.setting("contact_mobile") and not ask(
+                self, "جوال/إيميل التواصل في الخطابات فاضي (من شاشة النماذج). تكمل بدونها؟"):
+            return
+        try:
+            with Progress(self, "إصدار الخطابات") as bar:
+                packages = adhoc.issue(db, self.win.folder, items, self.date.date().toString("yyyy-MM-dd"), bar)
+        except Exception as e:  # noqa: BLE001
+            error(self, f"تعذر الإصدار:\n{e}")
+            return
+        self.packages = packages
+        box = QMessageBox(self)
+        box.setWindowTitle("تم الإصدار")
+        box.setText("تم إصدار الخطابات خارج الدورة:\n" + "\n".join(
+            f"• {p['rep']}: {len(p['letters'])}" + (f" ← {p['email']}" if p["email"] else " (بدون إيميل)")
+            for p in packages) + "\n\nلكل مندوب ملف PDF واحد للطباعة وملف مضغوط.")
+        send = box.addButton("✉ إرسال للمناديب", QMessageBox.AcceptRole)
+        opn = box.addButton("📂 فتح الفولدر", QMessageBox.ActionRole)
+        box.addButton("إغلاق", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is send:
+            self.send()
+        elif box.clickedButton() is opn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(packages[0]["zip"]) if packages else ""))
+        self.accept()
+
+    def send(self):
+        cfg = self.win.mail_config()
+        if not cfg:
+            warn(self, "اضبط إعدادات الإيميل أولًا من شاشة الإعدادات، أو أرسل الملفات يدويًا من فولدر الخطابات.")
+            return
+        what = adhoc.KINDS[self.base]
+        ask_for = ("نرجو تسليمها للعملاء لتعبئتها (وخاصة الإيميل الرسمي) وتوقيعها وختمها، وإعادتها لنا."
+                   if self.base == "UPD" else "نرجو تسليمها للعملاء ومتابعة السداد.")
+        mails = [{"rep": p["rep"], "to": p["email"], "subject": f"{what} — عملاء {p['rep']}",
+                  "body": (f"الأستاذ/ {p['rep']} المحترم،\n\nمرفق {what} لعملائك ({len(p['letters'])} عميل).\n"
+                           f"{ask_for}\n\nمع الشكر،\nالإدارة المالية — قسم التحصيل والائتمان"),
+                  "files": [p["zip"]], "count": f"{len(p['letters'])} خطاب"} for p in self.packages]
+        dlg = MailPreviewDialog(self, mails, cfg.get("cc", ""), "مراجعة الإيميلات قبل الإرسال")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        msgs = [(m["to"], m["subject"], m["body"], m["files"]) for m in dlg.selected()]
+        if not msgs:
+            return
+        try:
+            with Progress(self, "إرسال للمناديب") as bar:
+                bar.step(0, "الاتصال بخادم الإيميل")
+                results = mailer.send_all(cfg, msgs, lambda d, t: bar(d, t, "إيميل مرسل"))
+        except Exception as e:  # noqa: BLE001
+            error(self, f"تعذر الاتصال بخادم الإيميل:\n{e}")
+            return
+        self.win.db.log("إرسال إصدار استثنائي", f"{what}: {sum(1 for r in results if r[1])} من {len(results)}")
+        info(self, "\n".join(f"{'✔' if r[1] else '✖'} {r[0]}" + ("" if r[1] else f" — {r[2]}") for r in results))
+
+
 class CustomersPage(QWidget):
     COLS = ["رقم العميل", "اسم العميل", "المندوب", "الفرع", "النوع", "السجل التجاري", "الجوال", "سند لأمر",
             "قيمة السند", "الإيميل", "المرفقات"]
@@ -235,13 +397,54 @@ class CustomersPage(QWidget):
         imp.clicked.connect(self.import_excel)
         bar.addWidget(imp)
         lay.addLayout(bar)
+        bar2 = QHBoxLayout()
+        sel = QPushButton("☑ تحديد كل المعروضين")
+        sel.setToolTip("اختر مندوبًا من القائمة ثم حدد كل عملائه دفعة واحدة (أو حدد بعض العملاء بـ Ctrl / Shift)")
+        sel.clicked.connect(lambda: self.table.selectAll())
+        bar2.addWidget(sel)
+        self.adhoc_btn = QPushButton("📨 إصدار استثنائي للمحددين  ▾")
+        self.adhoc_btn.setToolTip("خارج الدورة: لا يغير مرحلة العميل ولا حالته")
+        self.adhoc_btn.setMenu(self._adhoc_menu(QMenu(self.adhoc_btn)))
+        bar2.addWidget(self.adhoc_btn)
+        self.sel_lbl = QLabel()
+        self.sel_lbl.setStyleSheet("color:#475467;")
+        bar2.addWidget(self.sel_lbl)
+        bar2.addStretch()
+        lay.addLayout(bar2)
         self.summary = QLabel()
         self.summary.setStyleSheet(f"color:{NAVY}; font-weight:700;")
         lay.addWidget(self.summary)
         self.table = styled_table(self.COLS)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.doubleClicked.connect(lambda idx: self.win.open_customer(self.table.item(idx.row(), 0).text()))
+        self.table.itemSelectionChanged.connect(self._sel_changed)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(
+            lambda pos: self._adhoc_menu(QMenu(self)).exec(self.table.viewport().mapToGlobal(pos)))
         lay.addWidget(self.table, 1)
-        lay.addWidget(QLabel("ضغطتين على العميل لفتح بياناته (السجل التجاري، السند لأمر) وتاريخ مراحله."))
+        lay.addWidget(QLabel("ضغطتين على العميل لفتح بياناته (السجل التجاري، السند لأمر) وتاريخ مراحله. لإصدار خطابات "
+                             "خارج الدورة: اختر المندوب، حدد عملاءه، ثم «إصدار استثنائي»."))
+
+    def _adhoc_menu(self, menu):
+        for base, text in (("UPD", "🖨 نموذج تحديث بيانات"), ("1003", "🖨 خطاب مالي"), ("1004", "🖨 خطاب قانوني")):
+            menu.addAction(text + " للمحددين").triggered.connect(lambda _=False, b=base: self.adhoc(b))
+        return menu
+
+    def _sel_changed(self):
+        n = len({i.row() for i in self.table.selectedIndexes()})
+        self.sel_lbl.setText(f"المحدد: {n} عميل" if n else "")
+
+    def adhoc(self, base):
+        """Issue a data update form / finance / legal letter for the selected customers, outside the cycle."""
+        if not self.win.can_edit():
+            return
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        codes = [self.table.item(r, 0).text() for r in rows]
+        if not codes:
+            warn(self, "حدد العملاء من الجدول أولًا (اختر المندوب ثم «تحديد كل المعروضين»).")
+            return
+        if AdhocDialog(self.win, base, codes).exec():
+            self.win.update_banner()
 
     def load(self):
         self.all = sorted(self.win.db.customers().values(), key=lambda c: c["code"])
