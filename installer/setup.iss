@@ -40,9 +40,9 @@ Filename: "{app}\Collections.exe"; Description: "تشغيل البرنامج"; F
   not touched. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Code, Try: Integer;
+  Code, N: Integer;
 begin
-  for Try := 1 to 3 do
+  for N := 1 to 3 do
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM Collections.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Sleep(1500);
