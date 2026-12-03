@@ -33,3 +33,19 @@ Name: "{userdesktop}\برنامج المطابقة والتحصيل"; Filename: 
 
 [Run]
 Filename: "{app}\Collections.exe"; Description: "تشغيل البرنامج"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ The program (and its hidden helper process) is closed before the files are replaced; otherwise Windows answers
+  "DeleteFile failed; code 5. Access is denied" on Collections.exe. The data lives in the user's own folder and is
+  not touched. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code, Try: Integer;
+begin
+  for Try := 1 to 3 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM Collections.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Sleep(1500);
+  end;
+  Result := '';
+end;
