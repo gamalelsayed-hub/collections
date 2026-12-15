@@ -8,10 +8,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
                                QMenu, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .. import adhoc, mailer
+from .. import adhoc, direct, mailer
 from .. import attachments as A
 from .. import reps as R
 from .. import stages as S
+from .forms import attach_signed_form, open_signed_form
 from .mail_preview import MailPreviewDialog
 from .widgets import NAVY, Progress, ask, error, info, money, month_label, ro, styled_table, warn
 
@@ -419,8 +420,7 @@ class CustomersPage(QWidget):
         self.table.doubleClicked.connect(lambda idx: self.win.open_customer(self.table.item(idx.row(), 0).text()))
         self.table.itemSelectionChanged.connect(self._sel_changed)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.table.customContextMenuRequested.connect(
-            lambda pos: self._adhoc_menu(QMenu(self)).exec(self.table.viewport().mapToGlobal(pos)))
+        self.table.customContextMenuRequested.connect(self._context_menu)
         lay.addWidget(self.table, 1)
         lay.addWidget(QLabel("ضغطتين على العميل لفتح بياناته (السجل التجاري، السند لأمر) وتاريخ مراحله. لإصدار خطابات "
                              "خارج الدورة: اختر المندوب، حدد عملاءه، ثم «إصدار استثنائي»."))
@@ -429,6 +429,24 @@ class CustomersPage(QWidget):
         for base, text in (("UPD", "🖨 نموذج تحديث بيانات"), ("1003", "🖨 خطاب مالي"), ("1004", "🖨 خطاب قانوني")):
             menu.addAction(text + " للمحددين").triggered.connect(lambda _=False, b=base: self.adhoc(b))
         return menu
+
+    def _context_menu(self, pos):
+        row = self.table.rowAt(pos.y())
+        m = QMenu(self)
+        if row >= 0:
+            code, name = self.table.item(row, 0).text(), self.table.item(row, 1).text()
+            m.addAction("📎 إرفاق نموذج تحديث البيانات الموقع").triggered.connect(
+                lambda: self._attach_form(code, name))
+            if direct.signed_form(self.win.db, code):
+                m.addAction("📄 فتح نموذج تحديث البيانات الموقع").triggered.connect(
+                    lambda: open_signed_form(self, self.win, code))
+            m.addAction("👤 فتح بطاقة العميل").triggered.connect(lambda: self.win.open_customer(code))
+            m.addSeparator()
+        self._adhoc_menu(m).exec(self.table.viewport().mapToGlobal(pos))
+
+    def _attach_form(self, code, name):
+        if attach_signed_form(self, self.win, code, name):
+            self.load()
 
     def _sel_changed(self):
         n = len({i.row() for i in self.table.selectedIndexes()})

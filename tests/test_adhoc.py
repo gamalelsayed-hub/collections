@@ -84,3 +84,41 @@ def test_customers_screen_select_rep_and_issue(tmp_path, qapp, monkeypatch):
     dlg.run()
     done = [l for l in db.letters() if l["exceptional"]]
     assert len(done) == len(mine) and all(l["amount"] == 123.45 and l["kind"] == "1003" for l in done)
+
+
+def test_signed_update_form_is_attached_and_changes_the_state(tmp_path, qapp, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QInputDialog
+
+    from coll import direct
+    from coll.ui import forms
+    from coll.ui.follow_page import FollowPage
+    folder, db, cyc = setup_cycle(tmp_path)
+    code = db.cycle_customers(cyc["id"], required_only=True)[0]["code"]
+    pdf = tmp_path / "نموذج موقع.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    days = int(db.setting_num("confirm_days"))
+    assert code in {c["code"] for c in direct.candidates(db, cyc)}
+
+    # engine: file kept with the customer, cycle notes it, e-mail saved on the card
+    direct.attach_signed_form(db, folder, code, str(pdf), "Info@Example.com")
+    rec = direct.signed_form(db, code)
+    assert rec["kind"] == "update" and os.path.exists(os.path.join(folder.path, rec["path"]))
+    assert db.customer(code)["email"] == "info@example.com"
+    row = db.cycle_customer(cyc["id"], code)
+    assert row["upd_signed"]
+    assert "جاهز لإرسال المصادقة" in direct.state(row, days, "info@example.com")
+    assert "اكتب إيميل العميل" in direct.state(row, days, "")
+    assert code in {c["code"] for c in direct.candidates(db, cyc)}
+
+    # screen: right click action asks for the file and the e-mail, then refreshes
+    win = _win(folder, db)
+    other = [c["code"] for c in db.cycle_customers(cyc["id"], required_only=True)][1]
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(pdf), ""))
+    answers = iter([("bad-mail", True), ("second@example.com", True)])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: next(answers))
+    monkeypatch.setattr("coll.ui.forms.warn", lambda *a, **k: None)
+    assert forms.attach_signed_form(win, win, other, "عميل", cyc)
+    assert db.customer(other)["email"] == "second@example.com"
+    assert len([f for f in db.customer_files(other) if f["kind"] == "update"]) == 1
+    page = FollowPage(win)
+    assert hasattr(page, "_attach_form")

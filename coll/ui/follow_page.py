@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDate
 
 from .. import direct, mailer, receipts, stages
 from .cycle_page import step_box
+from .forms import attach_signed_form, open_signed_form
 from .mail_preview import MailPreviewDialog
 from .widgets import (NAVY, ColumnMapDialog, Progress, ask, color_item, error, info, money, month_label, ro, styled_table,
                       table_copy_actions, warn)
@@ -552,6 +553,9 @@ class FollowPage(QWidget):
                 ("📎 إرفاق كشف موقع لهذا العميل", lambda: self._attach_one(r))]
         if r["matched"] is not None or r.get("signed"):
             acts.append(("↩ إلغاء المطابقة (يرجع «لم يرجع بعد»)", lambda: self._clear_match(r)))
+        acts.append(("📎 إرفاق نموذج تحديث البيانات الموقع من العميل", lambda: self._attach_form(r)))
+        if r.get("upd_signed"):
+            acts.append(("📄 فتح نموذج تحديث البيانات الموقع", lambda: open_signed_form(self, self.win, r["code"])))
         if r.get("upd_serial"):
             acts.append((f"📄 فتح نموذج تحديث البيانات {r['upd_serial']}", lambda: self.open_form(r)))
         if r.get("signed"):
@@ -671,6 +675,11 @@ class FollowPage(QWidget):
             warn(self, "ملف النموذج غير موجود (ربما لم تكتمل مزامنة الدرايف).")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    def _attach_form(self, r):
+        """The data update form the customer signed and returned (like attaching a signed statement)."""
+        if attach_signed_form(self, self.win, r["code"], r["name"], self.cycle):
+            self.refresh()
 
     def _stop(self, r, stop):
         if not self.win.can_edit():

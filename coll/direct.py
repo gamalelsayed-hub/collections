@@ -30,7 +30,7 @@ def candidates(db, cycle):
             continue
         r = dict(c)
         r["email"] = (m.get("email") or "").strip()
-        r["state"] = state(c, days)
+        r["state"] = state(c, days, r["email"])
         out.append(r)
     out.sort(key=lambda r: -(r["overdue"] or 0))
     return out
@@ -40,7 +40,7 @@ def deadline(sent_iso, days):
     return (date.fromisoformat(sent_iso) + timedelta(days=days)).isoformat()
 
 
-def state(c, days):
+def state(c, days, email=""):
     if c.get("matched") == 0:
         return "غير مطابق" + (f": {c['match_reason']}" if c.get("match_reason") else "")
     if c.get("direct_sent"):
@@ -48,9 +48,40 @@ def state(c, days):
         left = (date.fromisoformat(end) - date.today()).days
         return f"أُرسلت المصادقة للعميل {fmt_date(c['direct_sent'])} — " + (
             f"باقي {left} يوم (حتى {fmt_date(end)})" if left > 0 else "انتهت المهلة")
+    if c.get("upd_signed"):
+        return (f"وصل نموذج تحديث البيانات الموقع {fmt_date(c['upd_signed'])} — "
+                + ("جاهز لإرسال المصادقة" if email else "اكتب إيميل العميل من بطاقته"))
     if c.get("upd_serial"):
-        return f"صدر نموذج تحديث البيانات {c['upd_serial']} — بانتظار إيميل العميل"
+        return f"صدر نموذج تحديث البيانات {c['upd_serial']} — بانتظار النموذج الموقع من العميل"
     return "لم يصدر نموذج تحديث البيانات"
+
+
+def signed_form(db, code):
+    """The newest signed data update form attached to the customer (a customer_files record) or None."""
+    return next((f for f in db.customer_files(code) if f["kind"] == "update"), None)
+
+
+def attach_signed_form(db, folder, code, path, email="", cycle=None, today=None):
+    """The data update form signed by the customer: the file goes to the customer's attachments (like every other
+    document) and the cycle (the newest one the customer is in, unless given) notes that it arrived. The customer's
+    official e-mail written on the form (optional) is saved on his card, ready for the direct confirmation."""
+    from . import attachments as A
+    today = today or date.today().isoformat()
+    fid = A.add(db, folder, code, "update", path)
+    if cycle is None:
+        cycle = next((cy for cy in db.cycles() if db.cycle_customer(cy["id"], code)), None)
+    if cycle is not None:
+        db.update_cycle_customer(cycle["id"], code, upd_signed=today)
+    email = (email or "").strip().lower()
+    if email:
+        c = db.customer(code)
+        if c is not None and (c.get("email") or "").strip().lower() != email:
+            c["email"] = email
+            db.save_customer(c)
+            db.log("إيميل العميل من النموذج الموقع", email, code=code)
+    if cycle is not None:
+        S.refresh_status(db, cycle, {code})
+    return fid
 
 
 def issue_forms(db, folder, cycle, codes, date_iso=None, progress=None):

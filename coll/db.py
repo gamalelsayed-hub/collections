@@ -70,6 +70,7 @@ MIGRATIONS = [
     ("cycle_customers", "match_reason", "TEXT DEFAULT ''"),     # why not matched / «لم يرد» / silent acceptance
     ("cycle_customers", "upd_serial", "TEXT DEFAULT ''"),       # data update form issued
     ("cycle_customers", "upd_date", "TEXT DEFAULT ''"),
+    ("cycle_customers", "upd_signed", "TEXT DEFAULT ''"),       # signed data update form received (date)
     ("cycle_customers", "direct_sent", "TEXT DEFAULT ''"),      # statement sent to the customer's own e-mail
     ("cycle_customers", "direct_to", "TEXT DEFAULT ''"),
     ("customers", "vat_no", "TEXT DEFAULT ''"),
