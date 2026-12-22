@@ -11,9 +11,17 @@ def balance_of(c):
 
 
 def nature(balance):
+    """The balance as the company states it in the request."""
     if abs(balance) < 0.005:
-        return "(لا يوجد رصيد)"
-    return "مدين (مستحق لنا عليكم)" if balance > 0 else "دائن (مستحق لكم لدينا)"
+        return "رصيد صفري"
+    return "رصيد مدين للشركة" if balance > 0 else "رصيد دائن لكم لدى الشركة"
+
+
+def nature_for_customer(balance):
+    """The same balance in the customer's own books: what we call debit (he owes us) is credit there."""
+    if abs(balance) < 0.005:
+        return "رصيد صفري"
+    return "رصيد دائن" if balance > 0 else "رصيد مدين"
 
 
 def statement_date(c, fallback=""):
@@ -22,12 +30,23 @@ def statement_date(c, fallback=""):
     return max(dates) if dates else fallback
 
 
+def statement_start(c, fallback=""):
+    dates = [p.get("date_from") for p in c.get("parts") or [] if p.get("date_from")]
+    return min(dates) if dates else fallback
+
+
 def form_values(db, c, today_iso):
     bal = balance_of(c)
     as_of = statement_date(c, today_iso)
+    year = (as_of or today_iso)[:4]
+    parts = c.get("parts") or []
+    accounts = list(dict.fromkeys(p["account"] for p in parts if p.get("account")))
+    names = list(dict.fromkeys(p["account_name"] for p in parts if p.get("account_name")))
     return {"الرصيد": money(abs(bal)), "الرصيد_كتابة": riyal_words(abs(bal)), "طبيعة_الرصيد": nature(bal),
-            "تاريخ_الكشف": fmt_date(as_of), "السنة": (as_of or today_iso)[:4], "نوع_الحساب": c.get("types") or "",
-            "اسم_المندوب": c.get("rep_name") or ""}
+            "طبيعة_الرصيد_لديكم": nature_for_customer(bal), "تاريخ_الكشف": fmt_date(as_of), "السنة": year,
+            "من_تاريخ": fmt_date(statement_start(c, f"{year}-01-01")), "نوع_الحساب": c.get("types") or "",
+            "اسم_المندوب": c.get("rep_name") or "", "رقم_الحساب_الرئيسي": " + ".join(accounts),
+            "اسم_الحساب_الرئيسي": " + ".join(names)}
 
 
 def render_form(db, folder, cycle, c, out_path, today_iso):
