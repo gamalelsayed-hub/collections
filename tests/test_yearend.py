@@ -62,8 +62,10 @@ def test_year_end_is_a_separate_cycle_with_everyone_who_has_a_balance(tmp_path, 
     one = [f for f in os.listdir(salem["dir"]) if f.startswith("90000001")][0]
     pdf = PdfReader(os.path.join(salem["dir"], one))
     assert len(pdf.pages) == 2                                   # the form, then the 1-page statement
-    # the statement here is a blank 595 x 842 page, the form is drawn by Qt on A4 (595.28 x 841.89): tell them apart
-    is_statement = lambda page: abs(float(page.mediabox.width) - 595) < 0.01      # noqa: E731
+    # the statement here is a blank page (nothing drawn), the form is drawn by Qt: tell them apart without fonts or text
+    def is_statement(page):
+        c = page.get_contents()
+        return c is None or not c.get_data().strip()
     assert not is_statement(pdf.pages[0]) and is_statement(pdf.pages[1])          # the form first, then the statement
     assert "نهاية العام 2026" in os.path.basename(salem["zip"])
     assert "قائمة العملاء.xlsx" in zipfile.ZipFile(salem["zip"]).namelist()
