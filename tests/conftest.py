@@ -27,10 +27,13 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 def pytest_unconfigure(config):
-    """On Windows the interpreter crashed at exit (0xC0000409) after Qt objects of the tests were destroyed in the wrong
-    order, turning a green run into a failed build. The results are already printed: leave without the teardown."""
+    """On Windows the process crashed while exiting (0xC0000409 / access violation inside Qt's libraries as they were
+    unloaded), turning a green run into a failed build. The results are already printed: end the process at once,
+    without unloading the libraries (os._exit still runs that step, TerminateProcess does not)."""
     status = getattr(config, "_final_status", None)
     if sys.platform == "win32" and status is not None:
+        import ctypes
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(status)
+        kernel = ctypes.windll.kernel32
+        kernel.TerminateProcess(kernel.GetCurrentProcess(), status)
