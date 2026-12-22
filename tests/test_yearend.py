@@ -62,14 +62,16 @@ def test_year_end_is_a_separate_cycle_with_everyone_who_has_a_balance(tmp_path, 
     one = [f for f in os.listdir(salem["dir"]) if f.startswith("90000001")][0]
     pdf = PdfReader(os.path.join(salem["dir"], one))
     assert len(pdf.pages) == 2                                   # the form, then the 1-page statement
-    first_page = pdf.pages[0].extract_text() or ""
-    assert "90000001" in first_page or "عميل" in first_page      # the form is first (text order may vary)
+    # the statement here is a blank 595 x 842 page, the form is drawn by Qt on A4 (595.28 x 841.89): tell them apart
+    is_statement = lambda page: abs(float(page.mediabox.width) - 595) < 0.01      # noqa: E731
+    assert not is_statement(pdf.pages[0]) and is_statement(pdf.pages[1])          # the form first, then the statement
     assert "نهاية العام 2026" in os.path.basename(salem["zip"])
     assert "قائمة العملاء.xlsx" in zipfile.ZipFile(salem["zip"]).namelist()
 
     db.set_setting("ye_form_position", "after")
     day1.build_packages(db, folder, cyc)
-    assert len(PdfReader(os.path.join(salem["dir"], one)).pages) == 2
+    after = PdfReader(os.path.join(salem["dir"], one))
+    assert len(after.pages) == 2 and is_statement(after.pages[0]) and not is_statement(after.pages[1])
 
     # direct confirmation: no payment rule, the customer needs an e-mail
     db.update_cycle_customer(cyc["id"], "90000001", matched=None)
