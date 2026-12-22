@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 
@@ -11,4 +12,25 @@ import pytest  # noqa: E402
 def qapp():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    yield app
+    # the screens the tests built are deleted while the application still exists
+    for w in app.topLevelWidgets():
+        w.close()
+        w.deleteLater()
+    app.processEvents()
+    gc.collect()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    session.config._final_status = int(exitstatus)
+
+
+def pytest_unconfigure(config):
+    """On Windows the interpreter crashed at exit (0xC0000409) after Qt objects of the tests were destroyed in the wrong
+    order, turning a green run into a failed build. The results are already printed: leave without the teardown."""
+    status = getattr(config, "_final_status", None)
+    if sys.platform == "win32" and status is not None:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(status)
