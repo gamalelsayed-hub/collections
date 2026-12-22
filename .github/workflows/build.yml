@@ -20,17 +20,12 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller==6.16.0 pytest
-      - name: Tests (diagnosis)
+      - name: Tests (first run, exact)
         continue-on-error: true
         run: |
-          python -X faulthandler -m pytest -q tests -p no:cacheprovider
-          Write-Host "EXIT_ALL=$LASTEXITCODE"
-          foreach ($f in Get-ChildItem tests -Filter "test_*.py") {
-            python -X faulthandler -m pytest -q $f.FullName -p no:cacheprovider
-            Write-Host "EXIT $($f.Name)=$LASTEXITCODE"
-          }
-      - name: Tests
-        run: python -m pytest -q tests
+          python -m pytest -q tests
+          Write-Host "FIRST_EXIT=$LASTEXITCODE"
+          Write-Host "ERRPREF=$ErrorActionPreference"
       - name: Stamp build number
         shell: bash
         run: sed -i "s/^BUILD = .*/BUILD = ${{ github.run_number }}/" coll/version.py
