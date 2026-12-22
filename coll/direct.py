@@ -5,6 +5,7 @@ import os
 from datetime import date, timedelta
 
 from . import stages as S
+from .cycles import is_year_end
 from .day1 import fit_path, safe_name
 from .letters import fmt_date, money
 
@@ -18,16 +19,17 @@ def forms_dir(folder, cycle):
 
 def candidates(db, cycle):
     """Required customers not matched and below the finance threshold (not excluded / negotiating)."""
+    year_end = is_year_end(cycle)
     thr, neg = S.threshold(db, "finance"), S.negotiating_codes(db)
     masters = db.customers()
     days = int(db.setting_num("confirm_days"))
     out = []
     for c in db.cycle_customers(cycle["id"], required_only=True):
         m = masters.get(c["code"], {})
-        if c["matched"] == 1 or c["excluded"] or c["code"] in neg or m.get("perm_exclude"):
+        if c["matched"] == 1 or c["excluded"]:
             continue
-        if (c["pct"] or 0) >= thr:
-            continue
+        if not year_end and (c["code"] in neg or m.get("perm_exclude") or (c["pct"] or 0) >= thr):
+            continue                    # (the year-end reconciliation has no payment rule or negotiation)
         r = dict(c)
         r["email"] = (m.get("email") or "").strip()
         r["state"] = state(c, days, r["email"])
@@ -125,6 +127,7 @@ def mails(db, folder, cycle, codes, today=None):
     days = int(db.setting_num("confirm_days"))
     masters = db.customers()
     month = cycle["month"]
+    pre = "ye_" if is_year_end(cycle) else ""
     out, problems = [], []
     for code in codes:
         c = db.cycle_customer(cycle["id"], code)
@@ -139,10 +142,10 @@ def mails(db, folder, cycle, codes, today=None):
         values = {"name": c["name"], "code": code, "balance": money(c["stmt_balance"] if c["stmt_balance"] is not None
                                                                       else c["balance"]),
                   "days": days, "deadline": fmt_date(deadline(today, days)), "month": month,
-                  "company": db.setting("company") or ""}
+                  "company": db.setting("company") or "", "year": cycle["month"][:4]}
         out.append({"rep": f"{code} — {c['name']}", "to": email, "code": code,
-                    "subject": _fill(db.setting("direct_subject"), values),
-                    "body": _fill(db.setting("direct_body"), values), "files": [stmt], "count": "كشف حساب"})
+                    "subject": _fill(db.setting(pre + "direct_subject"), values),
+                    "body": _fill(db.setting(pre + "direct_body"), values), "files": [stmt], "count": "كشف حساب"})
     return out, problems
 
 

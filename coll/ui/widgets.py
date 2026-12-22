@@ -25,6 +25,8 @@ STATUS_COLORS = {"كشف ناقص": "#b42318", "كشف جاهز": "#067647", "ا
 
 
 def month_label(m):
+    if m and m[5:7] == "YE":                 # a year-end reconciliation cycle: «2026-YE»
+        return f"مطابقات نهاية العام {m[:4]}"
     return f"{MONTHS[int(m[5:7]) - 1]} {m[:4]}" if m else "—"
 
 
@@ -127,6 +129,28 @@ def color_item(it, color):
     f = it.font()
     f.setBold(True)
     it.setFont(f)
+
+
+class YearDialog(QDialog):
+    """Which year is being closed (the year-end reconciliation cycle is one per year)."""
+
+    def __init__(self, parent, title, default=None):
+        super().__init__(parent)
+        from ..cycles import default_year
+        self.setWindowTitle(title)
+        f = QFormLayout(self)
+        self.year = QSpinBox()
+        self.year.setRange(2020, 2100)
+        self.year.setValue(int(default) if default else default_year())
+        f.addRow("السنة المالية:", self.year)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def value(self):
+        from ..cycles import month_key
+        return month_key(self.year.value())
 
 
 class MonthDialog(QDialog):

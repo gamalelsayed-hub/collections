@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDate
                                QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSpinBox, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from .. import direct, mailer, receipts, stages
+from .. import cycles, direct, mailer, receipts, stages
 from .cycle_page import step_box
 from .forms import attach_signed_form, open_signed_form
 from .mail_preview import MailPreviewDialog
@@ -104,9 +104,13 @@ class NegotiationDialog(QDialog):
 
 
 class FollowPage(QWidget):
-    def __init__(self, win):
+    def __init__(self, win, year_end=False):
         super().__init__()
         self.win = win
+        self.year_end = year_end          # مطابقات نهاية العام: matching only (no receipts, letters stages or payment rule)
+        self.kind = cycles.YEAR_END if year_end else cycles.NORMAL
+        # the indexes of the «عرض» list: the year-end list has no «candidates for the stage» entry
+        self.V_CAND, self.V_ALL, self.V_DIRECT = (-1, 0, 1) if year_end else (0, 1, 2)
         self.cycle = None
         self.rows = []
         self.packages = []
@@ -209,7 +213,7 @@ class FollowPage(QWidget):
                         "إرسال الكشف للعميل مباشرة؛ عدم الرد خلال المهلة = مطابق.")
         d_info.setWordWrap(True)
         v4.addWidget(d_info)
-        for text, fn in (("📋 عرض العملاء", lambda: self.view.setCurrentIndex(2)),
+        for text, fn in (("📋 عرض العملاء", lambda: self.view.setCurrentIndex(self.V_DIRECT)),
                          ("🖨 إصدار نموذج تحديث البيانات للمحددين", self.issue_update_forms),
                          ("📂 فتح فولدر نماذج التحديث (حسب المندوب)", self.open_forms_folder),
                          ("📧 إرسال المصادقة للعملاء المحددين مباشرة", self.send_direct)):
@@ -219,6 +223,9 @@ class FollowPage(QWidget):
         v4.addStretch()
         for b in (b1, b2, b3, b4):
             steps.addWidget(b, 1)
+        if year_end:
+            b2.hide()
+            b3.hide()
         lay.addLayout(steps)
 
         bar = QHBoxLayout()
@@ -226,8 +233,9 @@ class FollowPage(QWidget):
         self.search.setPlaceholderText("بحث بالاسم أو الرقم...")
         self.search.textChanged.connect(self.fill)
         self.view = QComboBox()
-        self.view.addItems(["المرشحون للمرحلة المختارة", "كل العملاء المطلوب مطابقتهم",
-                            "تحديث البيانات والمصادقة المباشرة (غير مطابق ولم يسدد)"])
+        self.view.addItems(["كل العملاء المطلوب مطابقتهم", "المصادقة المباشرة وتحديث البيانات (لم يطابق بعد)"] if year_end
+                           else ["المرشحون للمرحلة المختارة", "كل العملاء المطلوب مطابقتهم",
+                                 "تحديث البيانات والمصادقة المباشرة (غير مطابق ولم يسدد)"])
         self.view.currentIndexChanged.connect(self.refresh)
         self.f_rep = QComboBox()
         self.f_rep.currentIndexChanged.connect(self.fill)
@@ -256,8 +264,14 @@ class FollowPage(QWidget):
             sp.valueChanged.connect(self.fill)
         for w_ in (self.f_match, self.f_reason, self.f_paid):
             w_.currentIndexChanged.connect(self.fill)
+        self.f_side = QComboBox()
+        self.f_side.addItems(["الكل", "رصيد مدين", "رصيد دائن (لصالح العميل) ⚠"])
+        self.f_side.currentIndexChanged.connect(self.fill)
         for label, w_ in (("المطابقة:", self.f_match), ("سبب عدم المطابقة:", self.f_reason),
-                          ("السداد:", self.f_paid), ("نسبة السداد من:", self.f_pmin), ("إلى:", self.f_pmax)):
+                          ("السداد:", self.f_paid), ("نسبة السداد من:", self.f_pmin), ("إلى:", self.f_pmax),
+                          ("الرصيد:", self.f_side)):
+            if year_end and w_ in (self.f_paid, self.f_pmin, self.f_pmax) or not year_end and w_ is self.f_side:
+                continue                     # payment filters mean nothing here / the balance side only matters there
             bar.addWidget(QLabel(label))
             bar.addWidget(w_, 2 if w_ is self.f_reason else 0)
         b = QPushButton("مسح الفلاتر")
@@ -273,6 +287,9 @@ class FollowPage(QWidget):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.menu)
         self.table.cellDoubleClicked.connect(self._double)
+        if year_end:
+            for col in (5, 6, 7, 8, 12, 13):          # overdue, paid, %, balance after payment, letter, letter amount
+                self.table.setColumnHidden(col, True)
         lay.addWidget(self.table, 1)
         from PySide6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence.Undo, self, activated=self._undo_key)
@@ -284,8 +301,9 @@ class FollowPage(QWidget):
         cur = self.cycle["month"] if self.cycle else None
         self.cycle_box.blockSignals(True)
         self.cycle_box.clear()
-        for c in db.cycles():
-            self.cycle_box.addItem(f"دورة {month_label(c['month'])}", c["month"])
+        for c in db.cycles(self.kind):
+            self.cycle_box.addItem(f"دورة {month_label(c['month'])}" if not self.year_end else month_label(c["month"]),
+                                   c["month"])
         if cur:
             self.cycle_box.setCurrentIndex(max(0, self.cycle_box.findData(cur)))
         self.cycle_box.blockSignals(False)
@@ -294,7 +312,7 @@ class FollowPage(QWidget):
     def _cycle_changed(self):
         m = self.cycle_box.currentData()
         self.cycle = self.win.db.cycle(m) if m else None
-        if self.cycle:
+        if self.cycle and not self.year_end:
             # suggest the stage that is due today
             lvl = max((c["level"] or 0) for c in self.win.db.cycle_customers(self.cycle["id"], True)) \
                 if self.win.db.cycle_customers(self.cycle["id"], True) else 0
@@ -354,15 +372,17 @@ class FollowPage(QWidget):
                        f"{int(db.setting_num('confirm_days'))} أيام:\n" +
                  "\n".join(f"{c} — {n}" for c, n in accepted[:20]))
         key = self.stage_key()
-        if self.view.currentIndex() == 2:
+        if self.view.currentIndex() == self.V_DIRECT:
             self.rows = []
             for c in direct.candidates(db, self.cycle):
                 r = dict(c)
-                r.update(eligible=not c["upd_serial"] and not c["direct_sent"] and c["matched"] is None, kind="",
-                         amount=stages.remaining(c, db.setting("letter_amount")),
+                # a data update form is only a way to get the customer's e-mail: with an e-mail he is ready to send to
+                ready = (bool(c["email"]) if self.year_end else not c["upd_serial"]) \
+                    and not c["direct_sent"] and c["matched"] is None
+                r.update(eligible=ready, kind="", amount=stages.remaining(c, db.setting("letter_amount")),
                          reason=c["state"] + ("" if c["email"] else " — لا يوجد إيميل للعميل"))
                 self.rows.append(r)
-        elif self.view.currentIndex() == 0:
+        elif self.view.currentIndex() == self.V_CAND:
             self.rows = stages.candidates(db, self.cycle, key)
             for r in self.rows:
                 k = self.kind_override.get((self.cycle["id"], r["code"]))
@@ -376,7 +396,7 @@ class FollowPage(QWidget):
             for c in db.cycle_customers(self.cycle["id"], required_only=True):
                 r = dict(c)
                 r.update(eligible=False, kind="", amount=stages.remaining(c, db.setting("letter_amount")),
-                         reason=c["exclude_reason"] or c["carried"] or "",
+                         reason=(c["warning"] if self.year_end else c["exclude_reason"] or c["carried"] or ""),
                          has_pn=masters.get(c["code"], {}).get("has_pn"))
                 if (c["pct"] or 0) >= thr:
                     r["reason"] = (r["reason"] + " خرج من الدورة (سدد النسبة)").strip()
@@ -397,6 +417,12 @@ class FollowPage(QWidget):
         self.f_reason.addItems(reasons)
         self.f_reason.setCurrentIndex(max(0, self.f_reason.findText(cur)))
         self.f_reason.blockSignals(False)
+        if self.year_end:
+            credit = [r for r in db.cycle_customers(self.cycle["id"], True) if (r["balance"] or 0) < 0]
+            self.alert.setText(f"⚠ أرصدة دائنة (لصالح العميل): {len(credit)} عميل — راجعها من فلتر «الرصيد»"
+                               if credit else "")
+            self.fill()
+            return
         stop = stages.stop_sale(db, self.cycle)
         late = stages.late_instalments(db)
         self.alert.setText("   ".join(x for x in (
@@ -406,14 +432,14 @@ class FollowPage(QWidget):
         lvl, name = stages.STAGES[key]
         self.letter_info.setText(
             f"{name}: {len(eligible)} عميل مرشح بمبلغ {money(sum(r['amount'] for r in eligible))}. "
-            f"نسبة الإعفاء في هذه المرحلة: {stages.threshold(db, key) * 100:.0f}% من المتأخر يوم 1." if self.view.currentIndex() == 0
-            else "عرض كل العملاء — اختر «المرشحون» لإصدار الخطابات." if self.view.currentIndex() == 1
+            f"نسبة الإعفاء في هذه المرحلة: {stages.threshold(db, key) * 100:.0f}% من المتأخر يوم 1." if self.view.currentIndex() == self.V_CAND
+            else "عرض كل العملاء — اختر «المرشحون» لإصدار الخطابات." if self.view.currentIndex() == self.V_ALL
             else f"{len(self.rows)} عميل غير مطابق ولم يسدد. المحدد تلقائيًا: من لم يصدر له نموذج بعد. "
                  "لإرسال المصادقة مباشرة حدد العملاء اللي عندهم إيميل في بطاقة العميل.")
         self.fill()
 
     def clear_filters(self):
-        for w_ in (self.f_match, self.f_reason, self.f_paid):
+        for w_ in (self.f_match, self.f_reason, self.f_paid, self.f_side):
             w_.blockSignals(True)
             w_.setCurrentIndex(0)
             w_.blockSignals(False)
@@ -441,7 +467,10 @@ class FollowPage(QWidget):
             if paid == "سدد" and (r["paid"] or 0) <= 0.005 or paid == "لم يسدد" and (r["paid"] or 0) > 0.005:
                 continue
             pct = round(r["pct"] or 0, 4)
-            if pct < lo - 1e-9 or (hi < 10 and pct > hi + 1e-9):
+            if not self.year_end and (pct < lo - 1e-9 or (hi < 10 and pct > hi + 1e-9)):
+                continue
+            side = self.f_side.currentIndex() if self.year_end else 0
+            if side and (side == 1) != (stages.balance_of(r) > 0):
                 continue
             out.append(r)
         return out
@@ -451,8 +480,8 @@ class FollowPage(QWidget):
         t = self.table
         t.blockSignals(True)
         t.setRowCount(len(rows))
-        candidates_view = self.view.currentIndex() == 0
-        checkable = self.view.currentIndex() in (0, 2)
+        candidates_view = self.view.currentIndex() == self.V_CAND
+        checkable = self.view.currentIndex() in (self.V_CAND, self.V_DIRECT)
         for i, r in enumerate(rows):
             chk = QTableWidgetItem()
             if checkable:
@@ -467,6 +496,9 @@ class FollowPage(QWidget):
             bal = ro(money(stages.balance_of(r)), True)
             if r.get("stmt_balance") is None:
                 bal.setToolTip("لم يُقرأ رصيد من كشف العميل — المعروض رصيد تقرير الأعمار")
+            if self.year_end and stages.balance_of(r) < 0:
+                color_item(bal, "#b42318")
+                bal.setToolTip("رصيد دائن (لصالح العميل) — راجعه قبل الإرسال")
             t.setItem(i, 4, bal)
             t.setItem(i, 5, ro(money(r["overdue"]), True))
             t.setItem(i, 6, ro(money(r["paid"] or 0), True))
@@ -506,6 +538,15 @@ class FollowPage(QWidget):
         total_paid = sum(r["paid"] or 0 for r in rows)
         total_over = sum(r["overdue"] or 0 for r in rows)
         total_bal = sum(stages.balance_of(r) for r in rows)
+        if self.year_end:
+            by = {"مطابق": 0, "غير مطابق": 0, "لم يرد": 0, "لم يرجع بعد": 0}
+            for r in rows:
+                by[match_text(r)] += 1
+            credit = [r for r in rows if stages.balance_of(r) < 0]
+            self.summary.setText(f"المعروض: {len(rows)} عميل   |   الرصيد: {money(total_bal)}   |   مطابق: {by['مطابق']}   |   "
+                                 f"غير مطابق: {by['غير مطابق']}   |   لم يرد: {by['لم يرد']}   |   لم يرجع بعد: "
+                                 f"{by['لم يرجع بعد']}   |   أرصدة دائنة: {len(credit)}")
+            return
         self.summary.setText(f"المعروض: {len(rows)} عميل   |   الرصيد: {money(total_bal)}   |   المتأخر يوم 1: "
                              f"{money(total_over)}   |   المسدد: {money(total_paid)} "
                              f"({pct_text(total_paid / total_over if total_over else 0)})   |   الرصيد بعد السداد: "
@@ -519,7 +560,7 @@ class FollowPage(QWidget):
         if col == C_MATCH and self._row_at(row).get("signed"):
             self.open_signed(self._row_at(row))
             return
-        if col != C_AMOUNT or self.view.currentIndex() != 0:
+        if col != C_AMOUNT or self.view.currentIndex() != self.V_CAND:
             self.win.open_customer(self.table.item(row, 1).text())
             self.refresh()
 
@@ -561,23 +602,32 @@ class FollowPage(QWidget):
         if r.get("signed"):
             acts.append(("📄 فتح الكشف الموقع (المطابقة)", lambda: self.open_signed(r)))
 
-        if r["matched"] == 1:
-            if r.get("stop_letters"):
-                acts.append(("▶ استكمال مراحل الخطابات لهذا العميل المطابق", lambda: self._stop(r, False)))
+        if self.year_end:
+            acts.append(None)
+            if r["excluded"]:
+                acts.append(("↩ إلغاء الاستبعاد", lambda: self._include(r)))
             else:
-                acts.append(("⏸ عدم استكمال الخطابات لهذا العميل المطابق (حتى لو لم يسدد)", lambda: self._stop(r, True)))
-        acts.append(None)
-        if r["excluded"]:
-            acts.append(("↩ إلغاء الاستبعاد", lambda: self._include(r)))
+                acts.append(("🚫 استبعاد من هذه الدورة (مع سبب)", lambda: self._exclude(r)))
+            acts += [None, ("👤 فتح بطاقة العميل", lambda: (self.win.open_customer(r["code"]), self.refresh()))]
         else:
-            acts.append(("🚫 استبعاد من الإجراءات هذه الدورة (مع سبب)", lambda: self._exclude(r)))
-            acts.append(("⛔ استثناء دائم (لا يدخل أي دورة)", lambda: self._exclude(r, permanent=True)))
-        if self.view.currentIndex() == 0 and r["kind"] in SWITCH:
-            other = SWITCH[r["kind"]]
-            acts.append((f"🔁 تغيير نوع الخطاب إلى: {stages.KIND_NAMES[other]} ({other[:4]})",
-                         lambda: self._switch(r, other)))
-        acts += [("🤝 بدء تفاوض (اتفاقية 1002)", lambda: self.negotiate(r)), None,
-                 ("👤 فتح بطاقة العميل", lambda: (self.win.open_customer(r["code"]), self.refresh()))]
+            if r["matched"] == 1:
+                if r.get("stop_letters"):
+                    acts.append(("▶ استكمال مراحل الخطابات لهذا العميل المطابق", lambda: self._stop(r, False)))
+                else:
+                    acts.append(("⏸ عدم استكمال الخطابات لهذا العميل المطابق (حتى لو لم يسدد)",
+                                 lambda: self._stop(r, True)))
+            acts.append(None)
+            if r["excluded"]:
+                acts.append(("↩ إلغاء الاستبعاد", lambda: self._include(r)))
+            else:
+                acts.append(("🚫 استبعاد من الإجراءات هذه الدورة (مع سبب)", lambda: self._exclude(r)))
+                acts.append(("⛔ استثناء دائم (لا يدخل أي دورة)", lambda: self._exclude(r, permanent=True)))
+            if self.view.currentIndex() == self.V_CAND and r["kind"] in SWITCH:
+                other = SWITCH[r["kind"]]
+                acts.append((f"🔁 تغيير نوع الخطاب إلى: {stages.KIND_NAMES[other]} ({other[:4]})",
+                             lambda: self._switch(r, other)))
+            acts += [("🤝 بدء تفاوض (اتفاقية 1002)", lambda: self.negotiate(r)), None,
+                     ("👤 فتح بطاقة العميل", lambda: (self.win.open_customer(r["code"]), self.refresh()))]
         for a in acts:
             if a is None:
                 m.addSeparator()
@@ -700,8 +750,8 @@ class FollowPage(QWidget):
     def issue_update_forms(self):
         if not self.win.can_edit() or not self.cycle:
             return
-        if self.view.currentIndex() != 2:
-            self.view.setCurrentIndex(2)
+        if self.view.currentIndex() != self.V_DIRECT:
+            self.view.setCurrentIndex(self.V_DIRECT)
             info(self, "حدد العملاء من القائمة ثم اضغط الإصدار مرة ثانية.")
             return
         codes = self._checked_codes()
@@ -730,8 +780,8 @@ class FollowPage(QWidget):
     def send_direct(self):
         if not self.win.can_edit() or not self.cycle:
             return
-        if self.view.currentIndex() != 2:
-            self.view.setCurrentIndex(2)
+        if self.view.currentIndex() != self.V_DIRECT:
+            self.view.setCurrentIndex(self.V_DIRECT)
             info(self, "حدد العملاء اللي عندهم إيميل ثم اضغط الإرسال مرة ثانية.")
             return
         codes = self._checked_codes()
@@ -983,7 +1033,7 @@ class FollowPage(QWidget):
     def issue(self):
         if not self.win.can_edit() or not self.cycle:
             return
-        if self.view.currentIndex() != 0:
+        if self.view.currentIndex() != self.V_CAND:
             warn(self, "اختر عرض «المرشحون للمرحلة المختارة» أولًا.")
             return
         items = self.selected_items()

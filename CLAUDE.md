@@ -17,6 +17,11 @@
   - `coll/letters.py` إخراج PDF وورق الخطابات.
   - `coll/receipts.py` سندات القبض.
   - `coll/attachments.py` مرفقات العملاء.
+  - `coll/cycles.py` و`coll/yearend.py` و`coll/ye_report.py` و`coll/ui/ye_report_page.py`: دورة «مطابقات نهاية العام». هي دورة مستقلة
+    (`cycles.kind='year_end'` والشهر `YYYY-YE` فلا تختلط بدورة ديسمبر): كل عميل عليه رصيد (مدين أو دائن) بغض النظر عن التأخير
+    (`aging.group_customers(by_balance=True)`)، الرصيد الدائن عليه تنبيه، ونموذج المطابقة (قالب `YE` في شاشة النماذج) يُدمج قبل كشف كل
+    عميل في نفس الـPDF، وبدون مراحل خطابات. الشاشات نفسها (`CyclePage` و`FollowPage`) بوضع `year_end=True`. إعداداتها `ye_*` في `db.DEFAULTS`.
+  - `coll/adhoc.py`: إصدار استثنائي (تحديث بيانات/مالي/قانوني) من شاشة العملاء خارج الدورة بدون تغيير مرحلة العميل.
   - `coll/ui/*` الشاشات.
   - `coll/ui/widgets.Progress` عداد النسبة لكل عملية طويلة؛ استخدمه في أي رفع/تحميل/إرسال جديد.
 - الاختبارات: `python -m pytest -q tests` (بيانات صناعية فقط). شغّلها قبل أي دفع.

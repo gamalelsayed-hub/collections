@@ -15,6 +15,7 @@ from .dashboard_page import DashboardPage
 from .follow_page import FollowPage
 from .letters_page import LettersPage
 from .templates_page import TemplatesPage
+from .ye_report_page import YearEndReportPage
 from .people_pages import CustomerDialog, CustomersPage, LogPage, RepsPage
 from .settings_page import SettingsPage, mail_config
 from .widgets import NAVY, error, info, month_label, warn
@@ -48,7 +49,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         h = QHBoxLayout(central)
         self.nav = QListWidget()
-        self.nav.setFixedWidth(210)
+        self.nav.setFixedWidth(230)
         self.nav.setStyleSheet(
             f"QListWidget {{ background:{NAVY}; color:white; font-size:11pt; border:none; }}"
             "QListWidget::item { padding:13px 10px; } QListWidget::item:selected { background:#1d6fb8; }")
@@ -57,7 +58,11 @@ class MainWindow(QMainWindow):
         self.customers_page = CustomersPage(self)
         self.follow_page = FollowPage(self)
         self.pages = [("📊 اللوحة الشهرية", DashboardPage(self)), ("🔄 دورة المطابقات الشهرية", self.cycle_page),
-                      ("📨 المتابعة والخطابات", self.follow_page), ("🗂 سجل الخطابات والتفاوض", LettersPage(self)),
+                      ("📨 المتابعة والخطابات", self.follow_page),
+                      ("🎯 مطابقات نهاية العام", CyclePage(self, year_end=True)),
+                      ("📩 متابعة نهاية العام", FollowPage(self, year_end=True)),
+                      ("📈 تقارير نهاية العام", YearEndReportPage(self)),
+                      ("🗂 سجل الخطابات والتفاوض", LettersPage(self)),
                       ("📝 النماذج", TemplatesPage(self)), ("👥 العملاء", self.customers_page),
                       ("🧑‍💼 المناديب", RepsPage(self)), ("📜 سجل العمليات", LogPage(self)),
                       ("⚙ الإعدادات", SettingsPage(self))]

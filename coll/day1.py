@@ -6,9 +6,10 @@ import shutil
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 
 from . import statements as ST
+from .cycles import is_year_end, tag
 from .pdfrepair import readable
 from .textutil import norm
 
@@ -197,7 +198,8 @@ def review(db, cycle):
     a list of dicts for the screen."""
     secs = db.sections(cycle["id"])
     tol = db.setting_num("balance_tolerance")
-    prev = db.previous_cycle(cycle["month"])
+    year_end = is_year_end(cycle)
+    prev = None if year_end else db.previous_cycle(cycle["month"])      # a year-end cycle starts clean
     prev_cust = {x["code"]: x for x in db.cycle_customers(prev["id"])} if prev else {}
     prev_secs = db.sections(prev["id"]) if prev else {}
     out = []
@@ -223,6 +225,8 @@ def review(db, cycle):
             if abs(total - (c["balance"] or 0)) > tol:
                 warnings.append(f"⚠ رصيد الكشف {total:,.2f} لا يساوي رصيد تقرير الأعمار {c['balance']:,.2f} "
                                 f"(فرق {total - c['balance']:,.2f})")
+        if year_end and min(c["balance"] or 0, total if total is not None else 0) < -tol:
+            warnings.insert(0, "⚠ رصيد دائن (لصالح العميل) — راجعه قبل الإرسال")
         warning = " | ".join(w for w in warnings if w)
         # later stages (sent, matched, letters...) keep their status
         if c["status"] not in ("", "مطلوب مطابقة", "كشف ناقص", "كشف جاهز"):
@@ -290,9 +294,14 @@ def rep_of(db, rep_name):
 def build_packages(db, folder, cycle, progress=None):
     """Write one PDF per customer (credit + custody merged) and one ZIP per rep with a summary sheet.
     Returns [{rep, email, zip, customers}] and the customers without a rep."""
+    from . import yearend as YE
     rows = review(db, cycle)
     tol = db.setting_num("balance_tolerance")
     month = cycle["month"]
+    year_end = is_year_end(cycle)
+    tag_ = tag(cycle)
+    today_iso = date.today().isoformat()
+    aging_on = db.setting("ye_attach_aging" if year_end else "attach_aging") == "1"
     base = folder.files_dir(month, "statements")
     shutil.rmtree(base, ignore_errors=True)
     os.makedirs(base, exist_ok=True)
@@ -312,16 +321,22 @@ def build_packages(db, folder, cycle, progress=None):
             parts.insert(0, (old, None))
         aging_pdf = ""
         balance_ok = c["stmt_balance"] is not None and abs(c["stmt_balance"] - (c["balance"] or 0)) <= tol
-        if db.setting("attach_aging") == "1" and not balance_ok:
+        if aging_on and not balance_ok:
             # the aging total must equal the statement balance, or the customer sees two different figures
             warn = "⚠ لم تُرفق صفحة الأعمار لأن إجمالي الأعمار لا يساوي رصيد الكشف"
             c["warning"] = " | ".join(w for w in (c["warning"], warn) if w)
             db.update_cycle_customer(cycle["id"], c["code"], warning=c["warning"])
-        if db.setting("attach_aging") == "1" and balance_ok:
+        if aging_on and balance_ok:
             aging_pdf = os.path.join(tempfile.mkdtemp(prefix="coll-"), "aging.pdf")
             aging_page(db, folder, c, aging_pdf)
             parts.append((aging_pdf, None))
         ST.write_pdf(parts, pdf, renumber=True, cache=cache)
+        if year_end:
+            # the reconciliation form (filled from his data) goes before the statement in the same file
+            form_pdf = os.path.join(tempfile.mkdtemp(prefix="coll-"), "form.pdf")
+            YE.render_form(db, folder, cycle, c, form_pdf, today_iso)
+            YE.merge(form_pdf, pdf, pdf, db.setting("ye_form_position"))
+            shutil.rmtree(os.path.dirname(form_pdf), ignore_errors=True)
         if aging_pdf:
             shutil.rmtree(os.path.dirname(aging_pdf), ignore_errors=True)
         db.update_cycle_customer(cycle["id"], c["code"], statement=os.path.relpath(pdf, folder.path))
@@ -335,8 +350,8 @@ def build_packages(db, folder, cycle, progress=None):
     packages = []
     for key, e in sorted(by_rep.items()):
         summary = os.path.join(e["dir"], "قائمة العملاء.xlsx")
-        _summary_sheet(e["customers"], key, month, summary)
-        zpath = os.path.join(zips_dir, f"{safe_name(key)} - كشوف {month}.zip")
+        _summary_sheet(e["customers"], key, tag_, summary)
+        zpath = os.path.join(zips_dir, f"{safe_name(key)} - كشوف {tag_}.zip")
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
             for name in sorted(os.listdir(e["dir"])):
                 z.write(os.path.join(e["dir"], name), name)

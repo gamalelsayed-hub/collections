@@ -7,11 +7,11 @@ from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget)
 
-from .. import aging, day1, mailer
+from .. import aging, cycles, day1, mailer
 from .. import statements as ST
 from ..reps import suggest_rep
 from .mail_preview import MailPreviewDialog
-from .widgets import (NAVY, STATUS_COLORS, ColumnMapDialog, MonthDialog, Progress, ask, color_item, error, info, money,
+from .widgets import (NAVY, STATUS_COLORS, ColumnMapDialog, MonthDialog, Progress, YearDialog, ask, color_item, error, info, money,
                       month_label, ro, styled_table, table_copy_actions, warn)
 
 STAGES = [("day_statements", "يوم 1", "تجهيز الكشوف وإرسالها للمناديب"),
@@ -32,9 +32,11 @@ def step_box(title):
 
 
 class CyclePage(QWidget):
-    def __init__(self, win):
+    def __init__(self, win, year_end=False):
         super().__init__()
         self.win = win
+        self.year_end = year_end              # مطابقات نهاية العام: every customer with a balance, a form before the statement
+        self.kind = cycles.YEAR_END if year_end else cycles.NORMAL
         self.cycle = None
         self.packages = []
         lay = QVBoxLayout(self)
@@ -50,7 +52,7 @@ class CyclePage(QWidget):
         lay.addLayout(top)
 
         steps = QHBoxLayout()
-        b1, v1 = step_box("١) تقرير أعمار الديون")
+        b1, v1 = step_box("١) تقرير أعمار الديون" + (" (بتاريخ نهاية السنة)" if year_end else ""))
         self.aging_info = QLabel("لم يُرفع بعد")
         self.aging_info.setWordWrap(True)
         v1.addWidget(self.aging_info)
@@ -95,7 +97,8 @@ class CyclePage(QWidget):
         self.search.textChanged.connect(self.fill)
         self.f_rep = QComboBox()
         self.f_status = QComboBox()
-        self.f_status.addItems(["كل الحالات", "كشف ناقص", "كشف جاهز", "اترسل كشف", "عليه تنبيه"])
+        self.f_status.addItems(["كل الحالات", "كشف ناقص", "كشف جاهز", "اترسل كشف", "عليه تنبيه"]
+                               + (["رصيد دائن (لصالح العميل)", "رصيد مدين"] if year_end else []))
         for w in (self.f_rep, self.f_status):
             w.currentIndexChanged.connect(self.fill)
         bar.addWidget(self.search, 2)
@@ -123,6 +126,8 @@ class CyclePage(QWidget):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         self.visible = []
+        if year_end:
+            self.table.setColumnHidden(5, True)      # «المتأخر» has no meaning in the year-end reconciliation
         lay.addWidget(self.table, 1)
 
     # ---------------------------------------------------------------- data
@@ -131,7 +136,7 @@ class CyclePage(QWidget):
         cur = self.cycle["month"] if self.cycle else None
         self.cycle_box.blockSignals(True)
         self.cycle_box.clear()
-        for c in db.cycles():
+        for c in db.cycles(self.kind):
             self.cycle_box.addItem(f"دورة {month_label(c['month'])}", c["month"])
         if cur:
             self.cycle_box.setCurrentIndex(max(0, self.cycle_box.findData(cur)))
@@ -146,17 +151,28 @@ class CyclePage(QWidget):
     def refresh(self):
         db = self.win.db
         days = [int(db.setting_num(k)) for k, *_ in STAGES]
-        self.stages.setText("   ←   ".join(f"{label} ({d}): {text}" for (k, label, text), d in zip(STAGES, days)))
+        self.stages.setText("   ←   ".join(f"{label} ({d}): {text}" for (k, label, text), d in zip(STAGES, days))
+                            if not self.year_end else
+                            "نهاية العام: كل عميل عليه رصيد (مدين أو دائن) بغض النظر عن التأخير  ←  النموذج قبل "
+                            "الكشف في ملف كل عميل  ←  ملف مضغوط لكل مندوب أو إرسال مباشر للعميل (من «متابعة نهاية العام»)")
         if not self.cycle:
-            self.aging_info.setText("لا توجد دورة بعد — ارفع تقرير الأعمار لبدء دورة الشهر.")
+            self.aging_info.setText("لا توجد دورة بعد — ارفع تقرير الأعمار لبدء " +
+                                    ("مطابقات نهاية العام." if self.year_end else "دورة الشهر."))
             self.rows = []
             self.fill()
             return
         self.rows = day1.review(db, self.cycle)
         req = len(self.rows)
         total = db.cycle_customers(self.cycle["id"])
-        self.aging_info.setText(f"تقرير {self.cycle.get('aging_file') or ''}\n{len(total)} عميل، منهم {req} مطلوب مطابقة "
-                                f"بمتأخر {money(sum(r['overdue'] for r in self.rows))}")
+        if self.year_end:
+            credit = [r for r in self.rows if (r["balance"] or 0) < 0]
+            self.aging_info.setText(f"تقرير {self.cycle.get('aging_file') or ''}\n{len(total)} عميل، منهم {req} عليهم رصيد "
+                                    f"({money(sum(r['balance'] or 0 for r in self.rows if (r['balance'] or 0) > 0))} مدين)"
+                                    + (f"\n⚠ أرصدة دائنة: {len(credit)} عميل — إجماليها {money(sum(r['balance'] for r in credit))}"
+                                       if credit else ""))
+        else:
+            self.aging_info.setText(f"تقرير {self.cycle.get('aging_file') or ''}\n{len(total)} عميل، منهم {req} مطلوب "
+                                    f"مطابقة بمتأخر {money(sum(r['overdue'] for r in self.rows))}")
         missing = sum(1 for r in self.rows if r["status"] == "كشف ناقص")
         self.stmt_info.setText(f"جاهز: {req - missing} كشف   |   ناقص: {missing} كشف\n"
                                "ارفع كشوف الآجل في ملف واحد، وكشوف العهدة ملف لكل مندوب.")
@@ -182,7 +198,9 @@ class CyclePage(QWidget):
                 continue
             if st == "عليه تنبيه" and not r["warning"]:
                 continue
-            if st not in ("كل الحالات", "عليه تنبيه") and r["status"] != st:
+            if st.startswith("رصيد دائن") and (r["balance"] or 0) >= 0 or st == "رصيد مدين" and (r["balance"] or 0) <= 0:
+                continue
+            if st not in ("كل الحالات", "عليه تنبيه") and not st.startswith("رصيد") and r["status"] != st:
                 continue
             vis.append(r)
         self.visible = vis
@@ -204,6 +222,12 @@ class CyclePage(QWidget):
         t.resizeColumnsToContents()
         t.setColumnWidth(1, min(t.columnWidth(1), 300))
         t.setColumnWidth(8, min(max(t.columnWidth(8), 200), 700))
+        if self.year_end:
+            self.summary.setText(f"المعروض: {len(vis)} من {len(rows)} عميل   |   الرصيد: "
+                                 f"{money(sum(r['balance'] or 0 for r in vis))}   |   أرصدة دائنة: "
+                                 f"{sum(1 for r in vis if (r['balance'] or 0) < 0)}   |   عليهم تنبيه: "
+                                 f"{sum(1 for r in vis if r['warning'])}")
+            return
         self.summary.setText(f"المعروض: {len(vis)} من {len(rows)} عميل مطلوب مطابقة   |   المتأخر: "
                              f"{money(sum(r['overdue'] for r in vis))}   |   عليهم تنبيه: "
                              f"{sum(1 for r in vis if r['warning'])}")
@@ -331,7 +355,10 @@ class CyclePage(QWidget):
         if not self.win.can_edit():
             return
         db = self.win.db
-        md = MonthDialog(self, "دورة أي شهر؟", self.cycle["month"] if self.cycle else None)
+        if self.year_end:
+            md = YearDialog(self, "مطابقات نهاية أي سنة؟", self.cycle["month"][:4] if self.cycle else None)
+        else:
+            md = MonthDialog(self, "دورة أي شهر؟", self.cycle["month"] if self.cycle else None)
         if md.exec() != QDialog.Accepted:
             return
         month = md.value()
@@ -372,13 +399,20 @@ class CyclePage(QWidget):
             return
         with Progress(self, f"تجهيز دورة {month_label(month)}") as bar:
             bar.step(20, f"حساب المتأخر وتحديد المطلوب مطابقتهم ({len(recs)} عميل)")
-            grouped = aging.group_customers(recs, db.setting_num("custody_days"), db.setting_num("credit_days"),
-                                            db.setting_num("min_overdue"), db.setting_num("max_customers"),
-                                            self.skip_rules(month))
+            if self.year_end:
+                # everyone with a balance, whether or not anything is overdue; exclusions only if the setting says so
+                grouped = aging.group_customers(
+                    recs, db.setting_num("custody_days"), db.setting_num("credit_days"),
+                    db.setting_num("ye_min_balance"), 0,
+                    self.skip_rules(month) if db.setting("ye_apply_exclusions") == "1" else None, by_balance=True)
+            else:
+                grouped = aging.group_customers(recs, db.setting_num("custody_days"), db.setting_num("credit_days"),
+                                                db.setting_num("min_overdue"), db.setting_num("max_customers"),
+                                                self.skip_rules(month))
             bar.step(50, "تحديث بيانات العملاء")
             new, moved = db.upsert_from_aging(recs)
             bar.step(80, "حفظ الدورة")
-            db.create_cycle(month, os.path.basename(path), date.today().isoformat(), grouped)
+            db.create_cycle(month, os.path.basename(path), date.today().isoformat(), grouped, kind=self.kind)
             bar.step(100, "تم")
         req = [g for g in grouped if g["required"]]
         db.log("رفع تقرير الأعمار", f"{os.path.basename(path)}: {len(grouped)} عميل، {len(req)} مطلوب مطابقة",
@@ -394,12 +428,21 @@ class CyclePage(QWidget):
         db.commit()
         unmapped = [a for a in aging.rep_names(recs) if not db.rep_for(a)]
         limit = int(db.setting_num("max_customers"))
-        small = [g for g in grouped if not g["required"] and 0.005 < g["overdue"] <= db.setting_num("min_overdue")]
+        small = [g for g in grouped if not g["required"] and 0.005 < g["overdue"] <= db.setting_num("min_overdue")] \
+            if not self.year_end else []
         skipped = [g for g in grouped if g.get("skip")]
         cut = [g for g in grouped if not g["required"] and not g.get("skip")
-               and g["overdue"] > db.setting_num("min_overdue")]
-        msg = [f"دورة {month_label(month)}: {len(grouped)} عميل، منهم {len(req)} مطلوب مطابقة بمتأخر "
-               f"{money(sum(r['overdue'] for r in req))}."]
+               and g["overdue"] > db.setting_num("min_overdue")] if not self.year_end else []
+        if self.year_end:
+            credit = [g for g in req if g["balance"] < 0]
+            msg = [f"{month_label(month)}: {len(grouped)} عميل في التقرير، منهم {len(req)} عليهم رصيد "
+                   f"(مدين {money(sum(g['balance'] for g in req if g['balance'] > 0))})."]
+            if credit:
+                msg.append(f"⚠ {len(credit)} عميل رصيده دائن (لصالح العميل) بمبلغ {money(sum(g['balance'] for g in credit))}"
+                           " — يدخلون المطابقة وعليهم تنبيه، وراجعهم من فلتر «رصيد دائن».")
+        else:
+            msg = [f"دورة {month_label(month)}: {len(grouped)} عميل، منهم {len(req)} مطلوب مطابقة بمتأخر "
+                   f"{money(sum(r['overdue'] for r in req))}."]
         if small:
             msg.append(f"• {len(small)} عميل متأخره أقل من {db.setting_num('min_overdue'):,.0f} ريال لم يدخل الدورة "
                        "(تقدر تغير الحد من الإعدادات).")
@@ -434,7 +477,7 @@ class CyclePage(QWidget):
         db = self.win.db
         codes = {c["code"]: f"استثناء دائم: {c['perm_reason'] or 'بدون سبب'}"
                  for c in db.customers().values() if c.get("perm_exclude")}
-        if db.setting("rest_matched") == "1":
+        if db.setting("rest_matched") == "1" and not getattr(self, "year_end", False):
             prev = db.previous_cycle(month)
             if prev:
                 thr = db.setting_num("pay_threshold")
@@ -568,11 +611,12 @@ class CyclePage(QWidget):
             return
         db = self.win.db
         month = month_label(self.cycle["month"])
+        pre = "ye_" if self.year_end else ""
         mails = []
         for p in self.packages:
-            fmt = {"rep": p["rep"], "month": month, "count": len(p["customers"])}
-            mails.append({"rep": p["rep"], "to": p["email"], "subject": db.setting("mail_subject").format(**fmt),
-                          "body": db.setting("mail_body").format(**fmt), "files": [p["zip"]],
+            fmt = {"rep": p["rep"], "month": month, "count": len(p["customers"]), "year": self.cycle["month"][:4]}
+            mails.append({"rep": p["rep"], "to": p["email"], "subject": db.setting(pre + "mail_subject").format(**fmt),
+                          "body": db.setting(pre + "mail_body").format(**fmt), "files": [p["zip"]],
                           "count": f"{len(p['customers'])} كشف", "package": p})
         dlg = MailPreviewDialog(self, mails, cfg.get("cc", ""), "مراجعة إيميلات الكشوف قبل الإرسال")
         if dlg.exec() != QDialog.Accepted:

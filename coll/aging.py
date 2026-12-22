@@ -98,9 +98,12 @@ def read_rows(rows, first, mapping):
     return out
 
 
-def group_customers(rows, custody_days, credit_days, min_overdue=0.005, max_customers=0, rules=None):
+def group_customers(rows, custody_days, credit_days, min_overdue=0.005, max_customers=0, rules=None,
+                    by_balance=False):
     """rules (optional): skip_codes {code: reason}, skip_reps / skip_classes (names), guarantee (bool) —
-    customers matching a rule are not required; the reason is kept in skip/warning."""
+    customers matching a rule are not required; the reason is kept in skip/warning.
+    by_balance (year-end reconciliation): every customer with a balance, debit or credit, is required — whether or
+    not anything is overdue (min_overdue is then the smallest balance that counts)."""
     rules = rules or {}
     skip_reps = {norm(x) for x in rules.get("skip_reps", ())}
     skip_classes = {norm(x) for x in rules.get("skip_classes", ())}
@@ -129,7 +132,10 @@ def group_customers(rows, custody_days, credit_days, min_overdue=0.005, max_cust
         reps = sorted({x["rep_name"] for x in rs if x["rep_name"]})
         if len(reps) > 1:
             rec["warning"] = f"العميل مسجل على أكثر من مندوب: {'، '.join(reps)}"
-        rec["required"] = 1 if rec["overdue"] > max(min_overdue, 0.005) else 0   # small overdue amounts are skipped
+        if by_balance:
+            rec["required"] = 1 if abs(rec["balance"]) > max(min_overdue, 0.005) else 0
+        else:
+            rec["required"] = 1 if rec["overdue"] > max(min_overdue, 0.005) else 0   # small overdue amounts are skipped
         for f in ("region", "branch", "cls", "ctype"):
             rec[f] = main[f]
         rec["guarantee"] = max(x.get("guarantee") or 0 for x in rs)
@@ -148,7 +154,7 @@ def group_customers(rows, custody_days, credit_days, min_overdue=0.005, max_cust
                 rec["warning"] = " | ".join(w for w in (rec["warning"], rec["skip"]) if w)
         rec["status"] = "مطلوب مطابقة" if rec["required"] else ""
         out.append(rec)
-    out.sort(key=lambda r: -r["overdue"])
+    out.sort(key=lambda r: -abs(r["balance"]) if by_balance else -r["overdue"])
     if max_customers:
         # only the N largest overdue customers this month
         for r in [r for r in out if r["required"]][int(max_customers):]:

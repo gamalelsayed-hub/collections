@@ -64,6 +64,7 @@ MIGRATIONS = [
     ("customers", "perm_reason", "TEXT DEFAULT ''"),          # Day 1 of the collection period (receipts count from it)
     ("letters", "rep_name", "TEXT DEFAULT ''"),
     ("letters", "cancel_reason", "TEXT DEFAULT ''"),
+    ("cycles", "kind", "TEXT DEFAULT 'normal'"),         # normal (monthly) or year_end (مطابقات نهاية العام)
     ("letters", "exceptional", "INTEGER DEFAULT 0"),    # issued by hand from the customers screen, outside the cycle
     ("cycle_customers", "stop_letters", "INTEGER DEFAULT 0"),   # matched: decided not to continue the letters
     ("cycle_customers", "stop_reason", "TEXT DEFAULT ''"),
@@ -101,6 +102,21 @@ DEFAULTS = {
     "mail_cc": "",
     "balance_tolerance": "1",
     "attach_aging": "1",            # add an aging table page to each customer statement
+    # ---- year-end reconciliation (مطابقات نهاية العام)
+    "ye_form_position": "before",   # the form goes before / after the customer's statement
+    "ye_attach_aging": "0",         # aging page in the year-end files (off: everyone with a balance gets one)
+    "ye_apply_exclusions": "0",     # 0: every customer with a balance; 1: keep the permanent / rep / class exclusions
+    "ye_min_balance": "1",          # a balance smaller than this (either side) does not count
+    "ye_mail_subject": "مطابقة أرصدة نهاية العام {year} — عملاء {rep}",
+    "ye_mail_body": ("الأستاذ/ {rep} المحترم،\n\nمرفق نموذج مطابقة أرصدة نهاية العام {year} مع كشف حساب كل عميل "
+                     "({count} عميل).\nنرجو تسليمها للعملاء وإعادتها موقعة ومختومة.\n\nمع الشكر،\n"
+                     "الإدارة المالية — قسم التحصيل والائتمان"),
+    "ye_direct_subject": "مطابقة رصيد حسابكم لدى {company} — نهاية العام {year}",
+    "ye_direct_body": ("السادة / {name} المحترمين،\n\nالسلام عليكم ورحمة الله وبركاته،\n\nمرفق نموذج مطابقة رصيد "
+                       "نهاية العام {year} وكشف حسابكم لدينا (رقم العميل {code})، والرصيد {balance} ريال سعودي.\nنرجو "
+                       "مراجعة الكشف وإعادة النموذج موقعًا ومختومًا، أو إفادتنا بأي ملاحظات بالرد على هذا البريد.\n\n"
+                       "وفي حال عدم الرد خلال {days} أيام (حتى {deadline}) يُعتبر ذلك موافقة منكم على صحة الرصيد.\n\n"
+                       "مع الشكر،\nالإدارة المالية — قسم التحصيل والائتمان"),
     "day_statements": "1",
     "day_finance": "7",
     "day_legal": "14",
@@ -310,19 +326,24 @@ class DB:
         return new, moved
 
     # ---------------- cycles
-    def cycles(self):
-        return [dict(r) for r in self.con.execute("SELECT * FROM cycles ORDER BY month DESC")]
+    def cycles(self, kind="normal"):
+        """The monthly cycles (default) or the year-end ones (kind="year_end"), newest first. The two kinds never
+        mix: a year-end cycle is stored with the month «YYYY-YE», next to the monthly December cycle."""
+        return [dict(r) for r in self.con.execute(
+            "SELECT * FROM cycles WHERE COALESCE(kind,'normal')=? ORDER BY month DESC", (kind,))]
 
     def previous_cycle(self, month):
-        r = self.con.execute("SELECT * FROM cycles WHERE month<? ORDER BY month DESC LIMIT 1", (month,)).fetchone()
+        r = self.con.execute("SELECT * FROM cycles WHERE month<? AND COALESCE(kind,'normal')='normal' "
+                             "ORDER BY month DESC LIMIT 1", (month,)).fetchone()
         return dict(r) if r else None
 
     def cycle(self, month):
         r = self.con.execute("SELECT * FROM cycles WHERE month=?", (month,)).fetchone()
         return dict(r) if r else None
 
-    def create_cycle(self, month, aging_file, aging_date, rows):
-        """rows: dicts with CYCLE_FIELDS. Replaces the cycle's customer list if it exists."""
+    def create_cycle(self, month, aging_file, aging_date, rows, kind="normal"):
+        """rows: dicts with CYCLE_FIELDS. Replaces the cycle's customer list if it exists. A year-end cycle starts
+        clean: nothing is carried over from, or to, the monthly cycles."""
         cyc = self.cycle(month)
         keep = {}
         if cyc:
@@ -331,9 +352,9 @@ class DB:
             self.con.execute("UPDATE cycles SET aging_file=?, aging_date=? WHERE id=?", (aging_file, aging_date, cid))
             self.con.execute("DELETE FROM cycle_customers WHERE cycle_id=?", (cid,))
         else:
-            prev = self.con.execute("SELECT * FROM cycles WHERE month<? ORDER BY month DESC LIMIT 1", (month,)).fetchone()
-            cid = self.con.execute("INSERT INTO cycles(month, created, aging_file, aging_date) VALUES(?,?,?,?)",
-                                   (month, now(), aging_file, aging_date)).lastrowid
+            prev = self.previous_cycle(month) if kind == "normal" else None
+            cid = self.con.execute("INSERT INTO cycles(month, created, aging_file, aging_date, kind) "
+                                   "VALUES(?,?,?,?,?)", (month, now(), aging_file, aging_date, kind)).lastrowid
             if prev:
                 # customers still inside the letters stages continue from their last letter; the paid share is
                 # taken from all of last month's receipts, against the threshold of the stage they wait for
